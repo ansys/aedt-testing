@@ -59,7 +59,7 @@ AEDT_SHUTDOWN_TIMEOUT = int(os.environ.get("AEDTTEST_SHUTDOWN_TIMEOUT", 300))
 # caused sporadic "Failed to execute gRPC AEDT command: OpenProject" errors
 # when running multiple projects in parallel.
 _allocated_ports_lock = threading.Lock()
-_allocated_ports: set = set()
+_allocated_ports: "set[int]" = set()
 
 # configure Django templates
 django_settings.configure(

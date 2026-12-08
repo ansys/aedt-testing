@@ -25,7 +25,7 @@ from typing import Tuple
 
 # section -> keys allowed to be swept (i.e. a list value there means "sweep this",
 # not "this is a literal list argument").
-SWEEPABLE_KEYS: Dict[str, set] = {
+SWEEPABLE_KEYS: Dict[str, "set[str]"] = {
     "distribution": {"cores", "parametric_tasks"},
     "slurm": {"nodes", "ntasks_per_node", "cpus_per_task", "partition"},
 }

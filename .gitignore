@@ -301,3 +301,5 @@ _status.txt
 *.zip
 tests/integration/projects/
 tests/integration/*.aedtresults/
+tests/integration/
+aedttest/diagnose_grpc_steps.py

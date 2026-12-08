@@ -13,6 +13,8 @@ that's what --reference-version/--test-version are for.
 
 import argparse
 from pathlib import Path
+from typing import Any
+from typing import Dict
 from typing import Optional
 
 from aedttest.aedt_test_runner import LOGFILE_PATH
@@ -64,7 +66,7 @@ def parse_arguments() -> argparse.Namespace:
     return args
 
 
-def check_submissions(job_map: dict, version: str) -> None:
+def check_submissions(job_map: Dict[str, Any], version: str) -> None:
     """Log failed submissions and stop if none of the jobs could be submitted."""
     failed_submit = [name for name, info in job_map.items() if info.get("job_id") is None]
     if failed_submit:
@@ -78,7 +80,7 @@ def check_submissions(job_map: dict, version: str) -> None:
 
 def run_version(
     version: str,
-    site_config: dict,
+    site_config: Dict[str, Any],
     config_folder: Path,
     reference_folder: Optional[Path],
     only_reference: bool,

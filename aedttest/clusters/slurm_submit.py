@@ -114,7 +114,7 @@ def submit_all_throttled(
 
     job_map: Dict[str, Dict[str, Any]] = {}
     pending_projects = list(project_tests_config.items())
-    active_ids: set = set()
+    active_ids: "set[str]" = set()
 
     if max_parallel:
         logger.info(f"Throttled submission: {len(pending_projects)} job(s), max {max_parallel} concurrent")

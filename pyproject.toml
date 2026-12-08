@@ -20,7 +20,7 @@ authors = [
     {name = "Maksim Beliaev", email = "maksim.beliaev@ansys.com"},
     {name = "Bo Yang", email = "bo.yang@ansys.com"},
     {name = "Samuel Lopez", email = "samuel.lopez@ansys.com"},
-    {name = "Dominik Simon", email = "dominik.simon@synopsys.com"},
+    {name = "Dominik Simon", email = "173434963+DominikSim-hub@users.noreply.github.com"},
 ]
 readme = "README.md"
 requires-python = ">=3.10"

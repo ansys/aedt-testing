@@ -200,7 +200,8 @@ def test_mail_options_in_sbatch_argv(tmp_path, sbatch_calls):
         "--mail-user=user@example.com",
         "--mail-type=BEGIN,END,FAIL",
     ]
-    assert argv[11:] == [*LAUNCHER_PREFIX, *argv[11 + len(LAUNCHER_PREFIX) :]]
+    tail_start = 11 + len(LAUNCHER_PREFIX)
+    assert argv[11:] == [*LAUNCHER_PREFIX, *argv[tail_start:]]
 
 
 def test_project_slurm_table_overrides_global(tmp_path, sbatch_calls):
