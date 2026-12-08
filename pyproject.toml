@@ -8,7 +8,7 @@ build-backend = "flit_core.buildapi"
 # description of current module
 [project]
 name = "aedttest"
-version = "0.0.1.dev0"
+version = "1.1.0"
 
 description = """
 Ansys Electronics Desktop Testing Framework.
@@ -20,32 +20,33 @@ authors = [
     {name = "Maksim Beliaev", email = "maksim.beliaev@ansys.com"},
     {name = "Bo Yang", email = "bo.yang@ansys.com"},
     {name = "Samuel Lopez", email = "samuel.lopez@ansys.com"},
+    {name = "Dominik Simon", email = "173434963+DominikSim-hub@users.noreply.github.com"},
 ]
 readme = "README.md"
-requires-python = ">=3.7"
+requires-python = ">=3.10"
 classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.7",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 
 dependencies = [
-    "pyaedt==0.6.57",
-    "Django==3.2.18",
-    "tomli>=2.0.0",
+    "pyaedt>=1.0.0",
+    "Django>=4.2",
+    "tomli>=2.0.0; python_version < '3.11'",
 ]
 
 # development dependencies
 [project.optional-dependencies]
 test = [
-    "pre-commit==2.15.0",
-    "mypy==0.960",
-    "pytest==6.2.5",
-    "pytest-cov==3.0.0",
+    "pre-commit>=3.0.0",
+    "mypy>=1.8",
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
     "webdriver-manager",
     "selenium>4",
 ]
@@ -60,7 +61,10 @@ Home = "https://github.com/ansys/aedt-testing"
 # CLI script command
 [project.scripts]
 aedt_test_runner = "aedttest.aedt_test_runner:main"
+aedt_test_submit = "aedttest.submit_runner:main"
+aedt_test_collect = "aedttest.collect_runner:main"
+aedt_test_report = "aedttest.report_runner:main"
+aedt_test_pipeline = "aedttest.pipeline_runner:main"
 
 [tool.isort]
 profile = "black"
-

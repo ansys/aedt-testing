@@ -4,10 +4,8 @@ import json
 import logging
 import os
 import re
-import shlex
 import sys
 
-DEBUG = False if "oDesktop" in dir() else True
 MODULE_DIR_PARENT = os.path.dirname(os.path.dirname(__file__))
 sys.path.append(MODULE_DIR_PARENT)
 
@@ -16,43 +14,93 @@ from aedttest.logger import set_logger  # noqa: E402
 
 
 def parse_args():
-    """Parse arguments that were provided to the script when executed with RunScriptAndExit."""
-    arg_string = ScriptArgument.replace('"', "")  # noqa: F821
+    """Parse command-line arguments when simulation_data.py is executed via CPython.
+
+    The script is launched directly by aedt_test_runner.py as a CPython
+    subprocess and connects to an already running AEDT gRPC session.
+    """
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pyaedt-path")
-    parser.add_argument("--logfile-path")
+    parser.add_argument("--logfile-path", default=None)
+    parser.add_argument(
+        "--aedt-version",
+        default=None,
+        help="AEDT version to connect to (e.g. '2025.1'), must match the running AEDT session",
+    )
     parser.add_argument("--debug", action="store_true")
-    args = parser.parse_args(shlex.split(arg_string))
-    return args.pyaedt_path, args.logfile_path, args.debug
-
-
-def parse_args_debug():
-    """Parse arguments that were provided to the script when the script is executed directly."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--desktop-version", default="2022.1")
+    parser.add_argument(
+        "--port", type=int, default=0, help="gRPC port of the running AEDT session (passed by aedt_test_runner.py)"
+    )
+    parser.add_argument(
+        "--machine",
+        default="localhost",
+        help="Host on which the AEDT gRPC session is running",
+    )
+    parser.add_argument("--project-path", default=None, help="Full path to the .aedt project file being tested")
+    parser.add_argument(
+        "--design-names",
+        default=None,
+        help="Optional comma-separated design names; parsed from the .aedt file when omitted",
+    )
+    parser.add_argument("--cores", type=int, default=None, help="Total number of cores for the analysis")
+    parser.add_argument("--tasks", type=int, default=None, help="Total number of simulation tasks (NumEngines)")
+    parser.add_argument(
+        "--num-variations", type=int, default=None, help="Number of variations to distribute (parametric_tasks)"
+    )
+    parser.add_argument(
+        "--distribution-types",
+        default="Variations",
+        help="Comma-separated list of allowed distribution types",
+    )
+    parser.add_argument(
+        "--use-auto-settings",
+        action="store_true",
+        help="Use AEDT auto HPC settings (maps to distribution_config['auto'] in the TOML config)",
+    )
     args = parser.parse_args()
-
-    return args.desktop_version
+    logfile_path = args.logfile_path or os.path.join(MODULE_DIR_PARENT, "aedt_test_framework.log")
+    return (
+        logfile_path,
+        args.debug,
+        args.port,
+        args.project_path,
+        args.design_names,
+        args.aedt_version,
+        args.machine,
+        args.cores,
+        args.tasks,
+        args.num_variations,
+        [t.strip() for t in args.distribution_types.split(",") if t.strip()],
+        args.use_auto_settings,
+    )
 
 
 log_level = logging.DEBUG
-if not DEBUG:
-    pyaedt_path, logfile_path, debug = parse_args()
-    sys.path.insert(0, pyaedt_path)
-    specified_version = None
-
-    if not debug:
-        log_level = logging.INFO
-else:
-    specified_version = parse_args_debug()
-    logfile_path = os.path.join(MODULE_DIR_PARENT, "aedt_test_framework.log")
+(
+    logfile_path,
+    debug,
+    grpc_port,
+    project_path_arg,
+    design_names_arg,
+    specified_version,
+    grpc_machine,
+    cores_arg,
+    tasks_arg,
+    num_variations_arg,
+    distribution_types_arg,
+    use_auto_settings_arg,
+) = parse_args()
+# specified_version must match the AEDT version of the running session,
+# since we connect to it instead of starting a new one (new_desktop=False).
+if not debug:
+    log_level = logging.INFO
 
 try:
-    import pyaedt  # noqa: E402
-    from pyaedt import get_pyaedt_app  # noqa: E402
-    from pyaedt.desktop import Desktop  # noqa: E402
-    from pyaedt.generic.general_methods import generate_unique_name  # noqa: E402
-    from pyaedt.generic.report_file_parser import parse_rdat_file  # noqa: E402
+    # NEW:
+    import ansys.aedt.core as pyaedt
+    from ansys.aedt.core import Desktop
+    from ansys.aedt.core import get_pyaedt_app
+    from ansys.aedt.core.generic.file_utils import generate_unique_name
+    from ansys.aedt.core.visualization.advanced.misc import parse_rdat_file
 except Exception as exc:
     set_logger(logging_file=logfile_path, level=log_level, pyaedt_module=None)
     logger.exception(str(exc))
@@ -203,11 +251,22 @@ def extract_data(desktop, project_dir, project_name, design_names):
 
     designs_dict = {}
 
+    oproject = desktop.odesktop.GetActiveProject()
+
     for design_name in design_names:
         design_dict = {
             design_name: {"mesh": {}, "simulation_time": {}, "report": {}, "profile_name": {}, "mesh_name": {}}
         }
-        app = get_pyaedt_app(design_name=design_name)
+        # Make sure the design we are about to query/analyze is the active one.
+        # On a bare gRPC session (no -RunScriptAndExit) nothing is active by
+        # default, and pyaedt calls below hang indefinitely on the gRPC channel
+        # if there is no active design.
+        try:
+            oproject.SetActiveDesign(design_name)
+        except Exception as exc:
+            logger.warning("SetActiveDesign({}) failed: {}".format(design_name, exc))
+
+        app = get_pyaedt_app(project_name=project_name, design_name=design_name, desktop=desktop)
         setups_names = app.setup_names
         if not setups_names:
             PROJECT_DICT["error_exception"].append("Design {} has no setups".format(design_name))
@@ -222,12 +281,57 @@ def extract_data(desktop, project_dir, project_name, design_names):
                     setup_dict[setups] = sweep
                     break
 
-        analyze_success = desktop.analyze_all(design=design_name)
+        if grpc_port:
+            # In-line mode (original monolithic tool): this live gRPC session IS
+            # the solve - analyze_setup() here triggers the actual simulation.
+            logger.info("START ANALYZE: {}".format(design_name))
+            try:
+                # Use PyAEDT's own supported HPC configuration mechanism instead of
+                # AEDT-side CLI batch-solve flags (-auto/-distributed/-machinelist).
+                # analyze_setup() internally writes/applies an ACF registry file via
+                # oDesktop.SetRegistryFromFile() - the same mechanism used by AEDT's
+                # own HPC options dialog - which is the officially supported way to
+                # configure distribution while driving a live scripting/gRPC session.
+                analyze_success = app.analyze_setup(
+                    name=None,  # analyze all setups of this design
+                    cores=cores_arg,
+                    tasks=tasks_arg,
+                    use_auto_settings=use_auto_settings_arg,
+                    num_variations_to_distribute=num_variations_arg,
+                    allowed_distribution_types=distribution_types_arg,
+                    blocking=True,
+                )
+            except Exception as exc:
+                # analyze_setup is wrapped by pyaedt_function_handler which may re-raise
+                # instead of returning False. Treat any exception as a failed analysis
+                # so we still capture messages and write partial results instead of
+                # crashing the whole script.
+                logger.error("design {} 'analyze_setup' raised exception: {}".format(design_name, exc))
+                analyze_success = False
+            logger.info("END ANALYZE: {}".format(design_name))
+        else:
+            # Standalone/collect mode: project was already solved via SLURM
+            # -batchsolve. Do NOT re-analyze - just read existing results
+            # directly below. If results genuinely don't exist, export_profile/
+            # export_mesh_stats will fail naturally and get caught by their own
+            # existing error handling further down.
+            logger.info(
+                "Skipping analyze_setup for {} - already solved via SLURM batch, reading existing results".format(
+                    design_name
+                )
+            )
+            analyze_success = True
 
         if not analyze_success:
-            logger.error("design {} 'analyze_all' failed".format(design_name))
-            error_messages = app.logger.get_messages(project_name, design_name, level=1, aedt_messages=True)
-            messages = error_messages.design_level + error_messages.project_level + error_messages.global_level
+            logger.error("design {} 'analyze_setup' failed".format(design_name))
+            try:
+                error_messages = app.logger.get_messages(project_name, design_name, level=1, aedt_messages=True)
+                messages = error_messages.design_level + error_messages.project_level + error_messages.global_level
+            except Exception as exc:
+                # get_messages() can itself crash (e.g. internal desktop handle is None
+                # after a failed analyze_all). Don't let that abort the whole script.
+                logger.error("get_messages() also failed: {}".format(exc))
+                messages = []
             for message in messages:
                 log_message = "{}: {}".format(design_name, message)
                 logger.error(log_message)
@@ -243,7 +347,21 @@ def extract_data(desktop, project_dir, project_name, design_names):
             design_dict=design_dict,
         )
 
-        report_names = app.post.all_report_names
+        try:
+            report_names = app.post.all_report_names
+        except Exception as exc:
+            # pyaedt's app.post lazy-initializes a PostProcessor, which
+            # internally accesses self.design_name -> self._design_name.
+            # For some Icepak designs without variables this internal cache
+            # ends up None, crashing on `";" in self._design_name`
+            # (TypeError: argument of type 'NoneType' is not iterable).
+            # Treat this the same as "no reports available" instead of
+            # crashing the whole extraction for this design.
+            msg = "Design:{} app.post.all_report_names failed: {}".format(design_name, exc)
+            logger.warning(msg)
+            PROJECT_DICT["error_exception"].append(msg)
+            report_names = []
+
         reports_dict = extract_reports_data(
             app=app, design_name=design_name, project_dir=project_dir, report_names=report_names
         )
@@ -253,6 +371,22 @@ def extract_data(desktop, project_dir, project_name, design_names):
         designs_dict.update(design_dict)
 
     return designs_dict
+
+
+def _flatten_variation_to_string(variation_string):
+    """Flatten a (possibly nested) list of variation tokens into a single string.
+
+    pyaedt 1.3.0's available_variations.variations() may return each variation
+    as a nested list of "var='val'" tokens instead of a single space-joined
+    string (older API behavior, e.g. "Ia='30'A"). This recursively flattens
+    any nested list/tuple structure and joins everything with spaces.
+    """
+    if isinstance(variation_string, (list, tuple)):
+        flat_parts = []
+        for item in variation_string:
+            flat_parts.append(_flatten_variation_to_string(item))
+        return " ".join(flat_parts)
+    return str(variation_string) if variation_string is not None else ""
 
 
 def extract_design_data(app, design_name, setup_dict, project_dir, design_dict):
@@ -282,10 +416,30 @@ def extract_design_data(app, design_name, setup_dict, project_dir, design_dict):
         if app.design_type == "HFSS 3D Layout Design":
             variation_strings = app.list_of_variations(setup, sweep.lstrip(setup + " : "))
         else:
-            variation_strings = app.available_variations.get_variation_strings(sweep)
+            try:
+                variation_strings = app.available_variations.variations(setup_sweep=sweep)
+            except Exception as exc:
+                # pyaedt's available_variations.variations() raises
+                # "Error in splitting the variation variable." when the design
+                # has no parametric/design variables at all (e.g. a typical
+                # single-point Icepak SteadyState setup). In that case there is
+                # only the nominal variation, so fall back to a single empty
+                # variation string instead of crashing the whole extraction.
+                logger.warning(
+                    "available_variations.variations() failed for design {} setup {}: {}. "
+                    "Falling back to nominal variation only.".format(design_name, setup, exc)
+                )
+                variation_strings = [""]
         if not variation_strings:
             continue
         for variation_string in variation_strings:
+            # pyaedt 1.3.0's available_variations.variations() may return each
+            # variation as a (possibly nested) list of "var='val'" tokens instead
+            # of a single space-joined string (older API behavior). Flatten and
+            # join to a string so downstream code (compose_variation_string,
+            # export_profile, export_mesh_stats) keeps working unchanged.
+            variation_string = _flatten_variation_to_string(variation_string)
+
             variation_name = "nominal" if not variation_string else compose_variation_string(variation_string)
 
             if variation_name not in design_dict[design_name]["mesh"]:
@@ -297,8 +451,30 @@ def extract_design_data(app, design_name, setup_dict, project_dir, design_dict):
             if variation_name not in design_dict[design_name]["mesh_name"]:
                 design_dict[design_name]["mesh_name"][variation_name] = {}
 
-            profile_file = generate_unique_file_path(project_dir, ".prof")
-            profile_file = app.export_profile(setup, variation_string, profile_file)
+            try:
+                profile_file = generate_unique_file_path(project_dir, ".prof")
+                profile_file = app.export_profile(setup, variation_string, profile_file)
+            except Exception as exc:
+                # pyaedt's export_profile() -> nominal_variation() ->
+                # variable_manager.variables crashes with
+                # "'NoneType' object is not iterable" when the design/project
+                # has NO variables at all (GetVariables() COM call returns
+                # None instead of an empty list, and pyaedt does not guard
+                # against that). This typically happens together with the
+                # available_variations.variations() bug above, for fully
+                # non-parametric designs (single nominal operating point).
+                # Log and skip this variation instead of crashing the script.
+                msg = "Design:{} Variation:{} Setup:{} export_profile failed: {}".format(
+                    design_name, variation_name, setup, exc
+                )
+                logger.warning(msg)
+                PROJECT_DICT["error_exception"].append(msg)
+                design_dict[design_name]["simulation_time"][variation_name][setup] = None
+                design_dict[design_name]["mesh"][variation_name][setup] = None
+                design_dict[design_name]["profile_name"][variation_name][setup] = None
+                design_dict[design_name]["mesh_name"][variation_name][setup] = None
+                continue
+
             simulation_time, cell_number = parse_profile_file(profile_file, design_name, variation_name, setup)
             design_dict[design_name]["simulation_time"][variation_name][setup] = simulation_time
 
@@ -306,9 +482,20 @@ def extract_design_data(app, design_name, setup_dict, project_dir, design_dict):
                 design_dict[design_name]["mesh"][variation_name][setup] = cell_number
                 mesh_stats_file = profile_file
             else:
-                mesh_stats_file = generate_unique_file_path(project_dir, ".mstat")
-                app.export_mesh_stats(setup, variation_string, mesh_stats_file)
-                mesh_data = parse_mesh_stats(mesh_stats_file, design_name, variation_name, setup)
+                try:
+                    mesh_stats_file = generate_unique_file_path(project_dir, ".mstat")
+                    app.export_mesh_stats(setup, variation_string, mesh_stats_file)
+                    mesh_data = parse_mesh_stats(mesh_stats_file, design_name, variation_name, setup)
+                except Exception as exc:
+                    # Same class of pyaedt bug as export_profile() above can
+                    # also hit export_mesh_stats() for variable-less designs.
+                    msg = "Design:{} Variation:{} Setup:{} export_mesh_stats failed: {}".format(
+                        design_name, variation_name, setup, exc
+                    )
+                    logger.warning(msg)
+                    PROJECT_DICT["error_exception"].append(msg)
+                    mesh_stats_file = None
+                    mesh_data = None
                 design_dict[design_name]["mesh"][variation_name][setup] = mesh_data
 
             design_dict[design_name]["profile_name"][variation_name][setup] = profile_file
@@ -429,14 +616,8 @@ def check_nan(data_dict):
             curves_dict = data_dict[plot_name][trace_name]["curves"]
             for curve_name in list(curves_dict.keys()):
 
-                if sys.version_info.major == 3:
-                    number_types = (float, int)
-                else:
-                    # need to handle "long" data type in python 2
-                    number_types = (float, int, long)  # noqa: F821
-
-                if any(not isinstance(x, number_types) for x in curves_dict[curve_name]["x_data"]) or any(
-                    not isinstance(x, number_types) for x in curves_dict[curve_name]["y_data"]
+                if any(not isinstance(x, (float, int)) for x in curves_dict[curve_name]["x_data"]) or any(
+                    not isinstance(x, (float, int)) for x in curves_dict[curve_name]["y_data"]
                 ):
                     curves_dict.pop(curve_name)
 
@@ -470,27 +651,89 @@ def generate_unique_file_path(project_dir, extension):
 
 
 def main():
-    desktop = Desktop(specified_version=specified_version, non_graphical=False, new_desktop_session=False)
+    """Open the project and extract data.
 
-    project_name = desktop.project_list().pop()
-    project_dir = desktop.project_path(project_name=project_name)
-    project_path = os.path.join(project_dir, project_name + ".aedt")
-    design_names = desktop.design_list()
+    If ``--port`` is given, attach to an already-running AEDT gRPC session
+    (in-line mode, used right after a solve started by ``aedt_test_runner.py``).
+    Otherwise, launch a fresh standalone AEDT instance (``new_desktop=True``),
+    used by the decoupled "collect" step that loops over already-solved
+    projects on disk, one at a time, with no live session to attach to.
 
-    if design_names:
-        logger.info("Start extraction for {}".format(project_path))
+    Straight-line flow, no fallbacks:
+    Attach/launch -> open project (if needed) -> activate project -> read
+    design names from AEDT itself -> extract/analyze -> dump JSON -> release.
+    """
+    if not project_path_arg:
+        raise RuntimeError("--project-path argument is required but was not provided")
+
+    project_path = os.path.abspath(project_path_arg)
+    project_name = os.path.splitext(os.path.basename(project_path))[0]
+    project_dir = os.path.dirname(project_path)
+
+    if grpc_port:
+        desktop_kwargs = {
+            "version": specified_version,
+            "port": grpc_port,
+            "non_graphical": True,
+            "new_desktop": False,
+            "close_on_exit": False,
+        }
+        if grpc_machine not in ("", "localhost", "127.0.0.1"):
+            desktop_kwargs["machine"] = grpc_machine
+        logger.info(
+            "CONNECTING to AEDT gRPC session (port={}, machine={})".format(grpc_port, grpc_machine or "localhost")
+        )
+    else:
+        desktop_kwargs = {
+            "version": specified_version,
+            "non_graphical": True,
+            "new_desktop": True,
+            "close_on_exit": True,
+        }
+        logger.info("LAUNCHING standalone AEDT instance (no --port given)")
+
+    desktop = Desktop(**desktop_kwargs)
+    logger.info("CONNECTED")
+
+    try:
+        logger.info("PROJECTS: {}".format(list(desktop.project_list)))
+
+        if project_name not in list(desktop.project_list):
+            logger.info("Project not open yet, loading: {}".format(project_path))
+            desktop.load_project(project_path)
+
+        desktop.odesktop.SetActiveProject(project_name)
+        oproject = desktop.odesktop.GetActiveProject()
+
+        if design_names_arg:
+            design_names = [d.strip() for d in design_names_arg.split(",") if d.strip()]
+        else:
+            design_names = list(oproject.GetTopDesignList())
+
+        if not design_names:
+            raise RuntimeError("No designs found after opening {}".format(project_path))
+
+        logger.info("DESIGNS: {}".format(design_names))
+
         designs_dict = extract_data(desktop, project_dir, project_name, design_names)
         PROJECT_DICT["designs"].update(designs_dict)
-    else:
-        PROJECT_DICT["error_exception"].append("Project has no design")
 
-    logger.info("Finished extraction for {}".format(project_path))
+        logger.info("Finished extraction for {}".format(project_path))
 
-    results_json = os.path.join(project_dir, project_name + ".json")
-    with open(results_json, "w") as outfile:
-        json.dump(PROJECT_DICT, outfile, indent=4)
+        results_json = os.path.join(project_dir, project_name + ".json")
+        with open(results_json, "w") as outfile:
+            json.dump(PROJECT_DICT, outfile, indent=4)
 
-    logger.debug("JSON dumped to {}".format(results_json))
+        logger.debug("JSON dumped to {}".format(results_json))
+
+    finally:
+        # Shut the session down so that the caller (aedt_test_runner.py or the
+        # collect step) can reap the process and free the allocated cores.
+        logger.info("RELEASING desktop")
+        try:
+            desktop.release_desktop(close_projects=True, close_on_exit=True)
+        except Exception as exc:
+            logger.warning("release_desktop() failed: {}".format(exc))
 
 
 if __name__ == "__main__":
